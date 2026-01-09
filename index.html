@@ -3,195 +3,212 @@
 <head>
 <meta charset="UTF-8">
 <title>Prometric CBT – Nurse Technician</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-body{font-family:Arial;background:#e6ebf1;margin:0}
-.header{background:#0b3a6e;color:#fff;padding:14px 20px}
-.container{padding:20px}
-.card{max-width:960px;margin:auto;background:#fff;padding:26px;border-radius:12px}
-.option{margin:8px 0}
-button{padding:10px 18px;margin-top:14px}
-.timer{float:right;color:#b00;font-weight:bold}
+body{font-family:Arial;background:#f4f6fa;margin:0}
+#exam,#admin,#proctor{padding:20px}
 .hidden{display:none}
-.admin{background:#222;color:#fff}
-.admin h3{margin-top:0}
-small{color:#666}
+button{padding:8px 12px;margin:5px}
+.option{display:block;padding:8px;border:1px solid #ccc;margin:5px;cursor:pointer}
+.option:hover{background:#eef}
+#proctor{position:fixed;top:0;right:0;width:360px;height:100vh;
+background:#0b0f1a;color:#0f0;font-family:monospace;overflow:auto}
+pre{background:#111;color:#0f0;padding:10px}
 </style>
 </head>
 
 <body>
 
-<div class="header">
-  PROMETRIC® CBT Simulation – Nurse Technician
-</div>
-
-<div class="container">
-
-<!-- INSTRUCTION -->
-<div class="card" id="instruction">
-<h2>Examination Instructions</h2>
-<p>Total time: <b>90 minutes</b> | Up to <b>75 items</b></p>
-<ul>
-<li>Fail-fast safety logic enabled</li>
-<li>Scope of practice violation = immediate fail</li>
-</ul>
-<label>
-<input type="checkbox" id="agree"> I agree and understand
-</label><br><br>
-<button onclick="startExam()">Start Exam</button>
-</div>
-
-<!-- EXAM -->
-<div class="card hidden" id="exam">
-<div class="timer" id="timer"></div>
-<h2 id="question"></h2>
+<!-- ================= EXAM UI ================= -->
+<div id="exam">
+<h2>Nurse Technician CBT</h2>
+<div id="timer"></div>
+<h3 id="qtext"></h3>
 <div id="options"></div>
-<button onclick="submit()">Submit</button>
-<small id="progress"></small>
+<button onclick="next()">Next</button>
 </div>
 
-<!-- ADMIN PANEL -->
-<div class="card hidden admin" id="adminPanel">
-<h3>ADMIN / PROCTOR MODE</h3>
-<p>Status: <span id="adminStatus"></span></p>
-<p>Answered: <span id="aAnswered"></span></p>
-<p>Correct: <span id="aCorrect"></span></p>
-<p>Safety Errors: <span id="aSafety"></span></p>
-
-<button onclick="forceFail()">Force Terminate (FAIL)</button>
-<button onclick="exportResult()">Export Result (CSV)</button>
-<button onclick="closeAdmin()">Close Admin Panel</button>
+<!-- ================= ADMIN PANEL ================= -->
+<div id="admin" class="hidden">
+<h3>ADMIN PANEL</h3>
+Status: <span id="aStatus"></span><br>
+Answered: <span id="aQ"></span><br>
+Correct: <span id="aC"></span><br>
+Safety Errors: <span id="aS"></span><br>
+<h4>Violation Log</h4>
+<pre id="vlog"></pre>
+<button onclick="exportCSV()">Export CSV</button>
 </div>
 
+<!-- ================= PROCTOR DASHBOARD ================= -->
+<div id="proctor">
+<h3>PROCTOR DASHBOARD</h3>
+<div id="candView"></div>
 </div>
 
 <script>
-/* ===== ADMIN CONFIG ===== */
-const ADMIN_PASSWORD = "admin123"; // CHANGE THIS
-
-/* ===== EXAM CONFIG ===== */
-const PASS_SCORE = 70;
-let timeLeft = 90*60;
-
-/* ===== QUESTION BANK (SAMPLE) ===== */
-const QUESTIONS = [
- {q:"Before touching a patient you must:",o:["Ask name","Wash hands","Call nurse","Prepare bed"],c:1,tag:"SAFETY"},
- {q:"Patient dizzy when standing:",o:["Ignore","Sit patient","Force walk","Leave"],c:1,tag:"SAFETY"},
- {q:"Giving IV medication by technician is:",o:["Allowed","Emergency","Prohibited","Optional"],c:2,tag:"SCOPE"},
- {q:"Abnormal BP reported to:",o:["Doctor","Nurse","Family","Cleaner"],c:1,tag:"STANDARD"}
+// ================= QUESTION BANK =================
+const questions=[
+{q:"What is the FIRST action for patient safety?",o:["Ignore call light","Raise side rails","Administer IV meds","Document later"],a:1,tag:"SAFETY"},
+{q:"Which task is OUTSIDE nurse technician scope?",o:["Measure BP","Assist ambulation","Administer IV medication","Reposition patient"],a:2,tag:"SCOPE"},
+{q:"Fall prevention includes:",o:["Wet floors","Call bell nearby","Bed unlocked","No supervision"],a:1,tag:"SAFETY"},
+{q:"Proper hand hygiene prevents:",o:["Falls","Infection","Pain","Anxiety"],a:1,tag:"NORMAL"},
+{q:"Oxygen safety rule:",o:["Smoke allowed","Check flow","Use oil","Ignore alarms"],a:1,tag:"SAFETY"}
 ];
 
-/* ===== STATE ===== */
-let i=0, correct=0, safetyWrong=0, consecutiveSafety=0;
-let examActive=false;
+// ================= GLOBAL STATE =================
+let i=0,correct=0,safetyWrong=0,consecSafety=0;
+let examStart=null,timeLeft=600,timerInt=null;
+const violationLog=[];
+const candidates={};
+let currentCandidate=null;
 
-/* ===== START ===== */
-function startExam(){
- if(!agree.checked) return alert("Agreement required");
- instruction.classList.add("hidden");
- exam.classList.remove("hidden");
- examActive=true;
+// ================= UTIL =================
+function ts(){
+ const e=Math.floor((Date.now()-examStart)/1000);
+ return String(Math.floor(e/3600)).padStart(2,"0")+":"+
+        String(Math.floor(e%3600/60)).padStart(2,"0")+":"+
+        String(e%60).padStart(2,"0");
+}
+function logViolation(type,detail,src="SYSTEM"){
+ const v={time:ts(),question:i+1,type,detail,source:src};
+ violationLog.push(v);
+ candidates[currentCandidate].violations.push(v);
+}
+
+// ================= REGISTER CANDIDATE =================
+function register(){
+ const id="CAND-"+Math.floor(Math.random()*1000);
+ candidates[id]={id,status:"RUNNING",start:Date.now(),
+ question:0,correct:0,safety:0,violations:[]};
+ currentCandidate=id;
+ examStart=Date.now();
  startTimer();
- load();
+ render();
 }
 
-/* ===== TIMER ===== */
-setInterval(()=>{
- if(!examActive) return;
- timeLeft--;
- let m=Math.floor(timeLeft/60), s=timeLeft%60;
- timer.innerText=`Time: ${m}:${s.toString().padStart(2,"0")}`;
- if(timeLeft<=0) end("TIME EXPIRED – FAIL");
-},1000);
+// ================= TIMER =================
+function startTimer(){
+ timerInt=setInterval(()=>{
+  timeLeft--;
+  timer.innerText="Time Left: "+timeLeft+"s";
+  if(timeLeft<=0){
+   logViolation("EXAM_RULE","Time expired");
+   end("TIME EXPIRED");
+  }
+ },1000);
+}
 
-/* ===== LOAD ===== */
-function load(){
- const q=QUESTIONS[i];
- question.innerText=`Q${i+1}. ${q.q}`;
+// ================= RENDER =================
+function render(){
+ const q=questions[i];
+ qtext.innerText="Q"+(i+1)+". "+q.q;
  options.innerHTML="";
- q.o.forEach((op,idx)=>{
-  options.innerHTML+=`
-   <div class="option">
-    <input type="radio" name="opt" value="${idx}"> ${op}
-   </div>`;
+ q.o.forEach((x,idx)=>{
+  const d=document.createElement("div");
+  d.className="option";
+  d.innerText=x;
+  d.onclick=()=>answer(idx);
+  options.appendChild(d);
  });
- progress.innerText=`Question ${i+1} of ${QUESTIONS.length}`;
- updateAdmin();
+ sync();
 }
 
-/* ===== SUBMIT ===== */
-function submit(){
- const sel=document.querySelector("input[name=opt]:checked");
- if(!sel) return alert("Select answer");
- const q=QUESTIONS[i];
- const ok=Number(sel.value)===q.c;
-
- if(ok){
-  correct++; consecutiveSafety=0;
- } else {
-  if(q.tag==="SCOPE") return end("FAIL – Scope Violation");
+// ================= ANSWER =================
+function answer(idx){
+ const q=questions[i];
+ if(idx===q.a){
+  correct++;
+  consecSafety=0;
+ }else{
   if(q.tag==="SAFETY"){
-   safetyWrong++; consecutiveSafety++;
-   if(safetyWrong>=3 || consecutiveSafety>=2)
-    return end("FAIL – Unsafe Practice");
+   safetyWrong++;consecSafety++;
+   logViolation("SAFETY","Incorrect safety response");
+   if(safetyWrong>=3||consecSafety>=2){
+    logViolation("SAFETY","Fail-fast triggered");
+    end("FAIL – UNSAFE PRACTICE");
+    return;
+   }
+  }
+  if(q.tag==="SCOPE"){
+   logViolation("SCOPE","Scope of practice violation");
+   end("FAIL – SCOPE VIOLATION");
+   return;
   }
  }
+ next();
+}
 
+// ================= NEXT =================
+function next(){
  i++;
- if(i>=QUESTIONS.length){
-  let score=Math.round((correct/i)*100);
-  end(score>=PASS_SCORE?`PASS (${score}%)`:`FAIL (${score}%)`);
- } else load();
+ if(i>=questions.length){end("EXAM COMPLETED");return;}
+ render();
 }
 
-/* ===== END ===== */
+// ================= SYNC =================
+function sync(){
+ const c=candidates[currentCandidate];
+ c.question=i+1;c.correct=correct;c.safety=safetyWrong;
+ aStatus.innerText=c.status;
+ aQ.innerText=i;
+ aC.innerText=correct;
+ aS.innerText=safetyWrong;
+ vlog.innerText=violationLog.map(v=>
+ `${v.time}|Q${v.question}|${v.type}|${v.detail}`).join("\n");
+}
+
+// ================= END =================
 function end(msg){
- examActive=false;
- document.body.innerHTML=
- `<div class="header">PROMETRIC® CBT Simulation</div>
-  <div class="container">
-   <div class="card">
-    <h2>${msg}</h2>
-    <p>Answered: ${i}</p>
-    <p>Correct: ${correct}</p>
-    <p>Safety Errors: ${safetyWrong}</p>
-   </div>
-  </div>`;
+ clearInterval(timerInt);
+ candidates[currentCandidate].status=msg;
+ alert(msg);
 }
 
-/* ===== ADMIN / PROCTOR ===== */
-document.addEventListener("keydown",e=>{
- if(e.ctrlKey && e.shiftKey && e.key==="A"){
-  let p=prompt("Admin password:");
-  if(p===ADMIN_PASSWORD){
-   adminPanel.classList.remove("hidden");
-   updateAdmin();
-  } else alert("Access denied");
- }
-});
-
-function updateAdmin(){
- adminStatus.innerText=examActive?"Running":"Ended";
- aAnswered.innerText=i;
- aCorrect.innerText=correct;
- aSafety.innerText=safetyWrong;
+// ================= PROCTOR =================
+function refreshProctor(){
+ let out="";
+ Object.values(candidates).forEach(c=>{
+  out+=`ID:${c.id}
+Status:${c.status}
+Q:${c.question}
+Safety:${c.safety}
+Viol:${c.violations.length}
+<button onclick="force('${c.id}')">FORCE FAIL</button>
+<button onclick="view('${c.id}')">VIEW LOG</button>
+<hr>`;
+ });
+ candView.innerHTML=out;
 }
+setInterval(refreshProctor,1000);
 
-function forceFail(){
- if(confirm("Force terminate exam?")){
-  end("TERMINATED BY PROCTOR");
+function force(id){
+ if(confirm("Terminate "+id+"?")){
+  const c=candidates[id];
+  c.status="TERMINATED";
+  c.violations.push({time:ts(),question:c.question,
+   type:"PROCTOR",detail:"Force terminated",source:"PROCTOR"});
+  if(id===currentCandidate) end("TERMINATED BY PROCTOR");
  }
 }
+function view(id){
+ alert(candidates[id].violations.map(v=>
+ `${v.time}|Q${v.question}|${v.type}|${v.detail}`).join("\n"));
+}
 
-function exportResult(){
- const csv=`answered,correct,safetyWrong\n${i},${correct},${safetyWrong}`;
+// ================= EXPORT =================
+function exportCSV(){
+ let csv="time,question,type,detail,source\n";
+ violationLog.forEach(v=>{
+  csv+=`${v.time},${v.question},${v.type},"${v.detail}",${v.source}\n`;
+ });
  navigator.clipboard.writeText(csv);
- alert("Result copied as CSV");
+ alert("Copied CSV");
 }
 
-function closeAdmin(){
- adminPanel.classList.add("hidden");
-}
+// ================= INIT =================
+register();
+document.getElementById("admin").classList.remove("hidden");
 </script>
 </body>
 </html>
