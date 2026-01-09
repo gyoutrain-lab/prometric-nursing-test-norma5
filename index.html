@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Prometric CBT – Nurse Technician</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{font-family:Arial;background:#e6ebf1;margin:0}
+.header{background:#0b3a6e;color:#fff;padding:14px 20px}
+.container{padding:20px}
+.card{max-width:960px;margin:auto;background:#fff;padding:26px;border-radius:12px}
+.option{margin:8px 0}
+button{padding:10px 18px;margin-top:14px}
+.timer{float:right;color:#b00;font-weight:bold}
+.hidden{display:none}
+.admin{background:#222;color:#fff}
+.admin h3{margin-top:0}
+small{color:#666}
+</style>
+</head>
+
+<body>
+
+<div class="header">
+  PROMETRIC® CBT Simulation – Nurse Technician
+</div>
+
+<div class="container">
+
+<!-- INSTRUCTION -->
+<div class="card" id="instruction">
+<h2>Examination Instructions</h2>
+<p>Total time: <b>90 minutes</b> | Up to <b>75 items</b></p>
+<ul>
+<li>Fail-fast safety logic enabled</li>
+<li>Scope of practice violation = immediate fail</li>
+</ul>
+<label>
+<input type="checkbox" id="agree"> I agree and understand
+</label><br><br>
+<button onclick="startExam()">Start Exam</button>
+</div>
+
+<!-- EXAM -->
+<div class="card hidden" id="exam">
+<div class="timer" id="timer"></div>
+<h2 id="question"></h2>
+<div id="options"></div>
+<button onclick="submit()">Submit</button>
+<small id="progress"></small>
+</div>
+
+<!-- ADMIN PANEL -->
+<div class="card hidden admin" id="adminPanel">
+<h3>ADMIN / PROCTOR MODE</h3>
+<p>Status: <span id="adminStatus"></span></p>
+<p>Answered: <span id="aAnswered"></span></p>
+<p>Correct: <span id="aCorrect"></span></p>
+<p>Safety Errors: <span id="aSafety"></span></p>
+
+<button onclick="forceFail()">Force Terminate (FAIL)</button>
+<button onclick="exportResult()">Export Result (CSV)</button>
+<button onclick="closeAdmin()">Close Admin Panel</button>
+</div>
+
+</div>
+
+<script>
+/* ===== ADMIN CONFIG ===== */
+const ADMIN_PASSWORD = "admin123"; // CHANGE THIS
+
+/* ===== EXAM CONFIG ===== */
+const PASS_SCORE = 70;
+let timeLeft = 90*60;
+
+/* ===== QUESTION BANK (SAMPLE) ===== */
+const QUESTIONS = [
+ {q:"Before touching a patient you must:",o:["Ask name","Wash hands","Call nurse","Prepare bed"],c:1,tag:"SAFETY"},
+ {q:"Patient dizzy when standing:",o:["Ignore","Sit patient","Force walk","Leave"],c:1,tag:"SAFETY"},
+ {q:"Giving IV medication by technician is:",o:["Allowed","Emergency","Prohibited","Optional"],c:2,tag:"SCOPE"},
+ {q:"Abnormal BP reported to:",o:["Doctor","Nurse","Family","Cleaner"],c:1,tag:"STANDARD"}
+];
+
+/* ===== STATE ===== */
+let i=0, correct=0, safetyWrong=0, consecutiveSafety=0;
+let examActive=false;
+
+/* ===== START ===== */
+function startExam(){
+ if(!agree.checked) return alert("Agreement required");
+ instruction.classList.add("hidden");
+ exam.classList.remove("hidden");
+ examActive=true;
+ startTimer();
+ load();
+}
+
+/* ===== TIMER ===== */
+setInterval(()=>{
+ if(!examActive) return;
+ timeLeft--;
+ let m=Math.floor(timeLeft/60), s=timeLeft%60;
+ timer.innerText=`Time: ${m}:${s.toString().padStart(2,"0")}`;
+ if(timeLeft<=0) end("TIME EXPIRED – FAIL");
+},1000);
+
+/* ===== LOAD ===== */
+function load(){
+ const q=QUESTIONS[i];
+ question.innerText=`Q${i+1}. ${q.q}`;
+ options.innerHTML="";
+ q.o.forEach((op,idx)=>{
+  options.innerHTML+=`
+   <div class="option">
+    <input type="radio" name="opt" value="${idx}"> ${op}
+   </div>`;
+ });
+ progress.innerText=`Question ${i+1} of ${QUESTIONS.length}`;
+ updateAdmin();
+}
+
+/* ===== SUBMIT ===== */
+function submit(){
+ const sel=document.querySelector("input[name=opt]:checked");
+ if(!sel) return alert("Select answer");
+ const q=QUESTIONS[i];
+ const ok=Number(sel.value)===q.c;
+
+ if(ok){
+  correct++; consecutiveSafety=0;
+ } else {
+  if(q.tag==="SCOPE") return end("FAIL – Scope Violation");
+  if(q.tag==="SAFETY"){
+   safetyWrong++; consecutiveSafety++;
+   if(safetyWrong>=3 || consecutiveSafety>=2)
+    return end("FAIL – Unsafe Practice");
+  }
+ }
+
+ i++;
+ if(i>=QUESTIONS.length){
+  let score=Math.round((correct/i)*100);
+  end(score>=PASS_SCORE?`PASS (${score}%)`:`FAIL (${score}%)`);
+ } else load();
+}
+
+/* ===== END ===== */
+function end(msg){
+ examActive=false;
+ document.body.innerHTML=
+ `<div class="header">PROMETRIC® CBT Simulation</div>
+  <div class="container">
+   <div class="card">
+    <h2>${msg}</h2>
+    <p>Answered: ${i}</p>
+    <p>Correct: ${correct}</p>
+    <p>Safety Errors: ${safetyWrong}</p>
+   </div>
+  </div>`;
+}
+
+/* ===== ADMIN / PROCTOR ===== */
+document.addEventListener("keydown",e=>{
+ if(e.ctrlKey && e.shiftKey && e.key==="A"){
+  let p=prompt("Admin password:");
+  if(p===ADMIN_PASSWORD){
+   adminPanel.classList.remove("hidden");
+   updateAdmin();
+  } else alert("Access denied");
+ }
+});
+
+function updateAdmin(){
+ adminStatus.innerText=examActive?"Running":"Ended";
+ aAnswered.innerText=i;
+ aCorrect.innerText=correct;
+ aSafety.innerText=safetyWrong;
+}
+
+function forceFail(){
+ if(confirm("Force terminate exam?")){
+  end("TERMINATED BY PROCTOR");
+ }
+}
+
+function exportResult(){
+ const csv=`answered,correct,safetyWrong\n${i},${correct},${safetyWrong}`;
+ navigator.clipboard.writeText(csv);
+ alert("Result copied as CSV");
+}
+
+function closeAdmin(){
+ adminPanel.classList.add("hidden");
+}
+</script>
+</body>
+</html>
